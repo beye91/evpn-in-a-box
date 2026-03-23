@@ -1,0 +1,14 @@
+---
+- name: Manage VXLAN Fabric Configuration
+  hosts: evpn-lab
+  any_errors_fatal: true
+  gather_facts: false
+  roles:
+    - role: cisco.nac_dc_vxlan.validate
+      tags: role_validate
+    - role: cisco.nac_dc_vxlan.dtc.create
+      tags: role_create
+    - role: cisco.nac_dc_vxlan.dtc.deploy
+      tags: role_deploy
+    - role: cisco.nac_dc_vxlan.dtc.remove
+      tags: role_remove

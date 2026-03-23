@@ -1,0 +1,14 @@
+---
+# NDFC Connection Parameters
+# Credentials loaded from environment variables (CI) with Ansible Vault fallback (local)
+# Priority: env vars > vault values
+ansible_connection: ansible.netcommon.httpapi
+ansible_network_os: cisco.dcnm.dcnm
+ansible_httpapi_port: 443
+ansible_httpapi_use_ssl: true
+ansible_httpapi_validate_certs: false
+ansible_httpapi_login_domain: "{{ lookup('env', 'ND_DOMAIN') | default('local', true) }}"
+ansible_user: "{{ lookup('env', 'ND_USERNAME') | default('admin', true) }}"
+ansible_password: "{{ lookup('env', 'ND_PASSWORD') | default(vault_nd_password, true) }}"
+ndfc_switch_username: "{{ lookup('env', 'NDFC_SW_USERNAME') | default('ndfc', true) }}"
+ndfc_switch_password: "{{ lookup('env', 'NDFC_SW_PASSWORD') | default(vault_ndfc_sw_password, true) }}"

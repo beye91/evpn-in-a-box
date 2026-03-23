@@ -1,0 +1,20 @@
+---
+# NDFC Delete Mode Flags
+#
+# NAC uses declarative removal: resources absent from the YAML data model
+# get removed from NDFC when the corresponding delete_mode flag is true.
+#
+# Workflow:
+#   1. Remove/comment out resources from host_vars YAML files
+#   2. Set the matching flag to true (or pass via -e at runtime)
+#   3. Run: ansible-playbook -i inventory.yaml vxlan.yaml --tags role_remove
+#
+# These default to false to prevent accidental deletions.
+# The CI pipeline and deploy.py --remove pass them as extra vars at runtime,
+# so you don't need to edit this file for normal operations.
+#
+force_run_all: false
+interface_delete_mode: false
+inventory_delete_mode: false
+network_delete_mode: false
+vrf_delete_mode: false

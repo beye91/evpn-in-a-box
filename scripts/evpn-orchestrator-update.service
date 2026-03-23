@@ -1,0 +1,16 @@
+[Unit]
+Description=EVPN Lab Auto-Update
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=cbeye
+WorkingDirectory=/home/cbeye/evpn-deployer
+ExecStart=/home/cbeye/evpn-deployer/.venv/bin/python orchestrator.py update
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=7200
+
+[Install]
+WantedBy=multi-user.target

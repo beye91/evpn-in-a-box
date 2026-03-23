@@ -1,0 +1,283 @@
+---
+# EVPN Fabric Deployer - Example Configuration
+# ==============================================
+# Copy this file to config.yaml and adjust to your environment:
+#   cp config.example.yaml config.yaml
+#
+# All deployment parameters live here. Nothing is hardcoded in the Python
+# or Ansible code. To deploy on a different Proxmox host, only this file
+# needs to change.
+#
+# Fields marked CHANGE_ME must be replaced before use.
+# All IPs below are examples from a typical 192.168.1.0/24 home lab.
+# The 172.16.1.0/24 data plane is internal-only (no physical uplink).
+
+# ---------------------------------------------------------------------------
+# Proxmox hypervisor
+# ---------------------------------------------------------------------------
+proxmox:
+  host: "CHANGE_ME"                # Proxmox management IP (e.g. 192.168.1.100)
+  user: "root@pam"                 # Proxmox API user
+  ssh_user: "root"                 # SSH user for Proxmox host
+  bridges:
+    management: "vmbr0"            # Linux bridge on your management LAN
+    data: "vmbr1"                  # Internal bridge created by Phase 0 (no physical uplink)
+
+# ---------------------------------------------------------------------------
+# Nexus Dashboard (NDFC controller)
+# ---------------------------------------------------------------------------
+nexus_dashboard:
+  vm_id: 100                       # Proxmox VM ID for the ND appliance
+  management_ip: "CHANGE_ME"       # ND management IP on your LAN (e.g. 192.168.1.250)
+  data_ip: "172.16.1.250"          # NDFC fabric-facing IP on vmbr1
+  data_subnet: "172.16.1.0/24"     # Internal subnet for switch management
+  username: "admin"
+  password: "CHANGE_ME"            # ND admin password
+  domain: "local"
+  # MAC addresses come from your ND OVA import in Proxmox.
+  # Run: qm config 100 | grep net  to find them.
+  interfaces:
+    net0:
+      mac: "CHANGE_ME"             # e.g. BC:24:11:AA:BB:CC
+      function: "mgmt0"
+      bridge: "vmbr0"
+    net1:
+      mac: "CHANGE_ME"
+      function: "mgmt1"
+      bridge: "vmbr0"
+    net2:
+      mac: "CHANGE_ME"
+      function: "fabric0"
+      bridge: "vmbr1"              # Phase 0 moves this NIC to the data bridge
+    net3:
+      mac: "CHANGE_ME"
+      function: "fabric1"
+      bridge: "vmbr0"
+
+# ---------------------------------------------------------------------------
+# Cisco Modeling Labs
+# ---------------------------------------------------------------------------
+cml:
+  vm_id: 101                       # Proxmox VM ID for CML
+  host: "CHANGE_ME"                # CML management IP (e.g. 192.168.1.251)
+  console_user: "sysadmin"
+  console_password: "CHANGE_ME"    # CML sysadmin password
+  ssh_port: 1122                   # CML SSH on 1122 (port 22 is console server)
+  api_user: "admin"
+  api_password: "CHANGE_ME"        # CML API admin password
+  api_port: 443
+  lab_name: "evpn-lab"             # Name of the CML lab to create/manage
+  bridges:
+    net0:
+      bridge: "vmbr0"              # Management uplink
+    net1:
+      bridge: "vmbr1"              # Switch management plane (data bridge)
+
+# ---------------------------------------------------------------------------
+# Automation VM (Ubuntu + GitLab CE + Ansible)
+# ---------------------------------------------------------------------------
+automation_host:
+  vm_id: 102
+  hostname: "automation"
+  os_iso: "local:iso/ubuntu-24.04.2-live-server-amd64.iso"  # ISO path in Proxmox storage
+  vcpus: 4
+  memory_mb: 8192
+  disk_gb: 50
+  storage: "local-lvm"             # Proxmox storage pool for the VM disk
+  ssh_user: "CHANGE_ME"            # Non-root user created on the automation VM
+  ssh_password: "CHANGE_ME"        # OS login password for the ssh_user account
+  networks:
+    net0:
+      bridge: "vmbr0"
+      ip: "CHANGE_ME"              # Management IP (e.g. 192.168.1.252)
+      netmask: "255.255.255.0"
+      gateway: "CHANGE_ME"         # LAN gateway (e.g. 192.168.1.1)
+      nameservers:
+        - "8.8.8.8"
+        - "1.1.1.1"
+    net1:
+      bridge: "vmbr1"
+      ip: "172.16.1.10"            # Data plane IP for automation VM
+      netmask: "255.255.255.0"
+  tls:
+    ca_validity_days: 3650          # 10 years for the self-signed CA
+    cert_validity_days: 730         # 2 years for the server certificate
+    organization: "EVPN Lab"
+  docker:
+    registry_port: 5050             # GitLab Container Registry port
+    runner_image: "ansible-runner"
+    runner_tag: "latest"
+    network_mode: "host"            # Host networking so runners reach 172.16.1.0/24
+  gitlab:
+    external_url: "CHANGE_ME"      # GitLab URL (e.g. https://192.168.1.252)
+    registry_port: 5050
+    root_password: "CHANGE_ME"     # GitLab root password
+    project_name: "evpn-deployer"
+
+# ---------------------------------------------------------------------------
+# EVPN fabric parameters
+# ---------------------------------------------------------------------------
+fabric:
+  name: "evpn-lab"
+  type: "VXLAN_EVPN"
+  bgp_asn: "65000"
+  route_reflectors: 2              # Number of spines acting as route reflectors
+  anycast_gateway_mac: "20:20:00:00:00:aa"
+  ntp_server: "CHANGE_ME"          # NTP source reachable from management VRF
+  ntp_vrf: "management"
+
+# ---------------------------------------------------------------------------
+# Underlay (OSPF + Multicast or Ingress Replication)
+# ---------------------------------------------------------------------------
+underlay:
+  routing_protocol: "ospf"
+  replication_mode: "multicast"    # "multicast" or "ingress-replication"
+  loopback0_range: "10.0.0.0/22"
+  vtep_loopback_range: "10.100.100.0/22"
+  rp_loopback_range: "10.250.250.0/24"
+  subnet_range: "10.1.0.0/16"     # Point-to-point link pool
+  subnet_mask: 31
+  ospf_area: "0.0.0.0"
+  mtu: 9216                       # Jumbo frames required for VXLAN encap
+
+# ---------------------------------------------------------------------------
+# Switches (N9Kv nodes inside CML)
+# ---------------------------------------------------------------------------
+# Scale up/down by adding or removing nodes. Each node gets a management IP
+# on the 172.16.1.0/24 data plane. Serial numbers are collected automatically
+# by Phase 1 after boot.
+switches:
+  image: "nexus9300v-10.4.3.qcow2" # CML node image (must be pre-uploaded to CML)
+  boot_image: ""                    # NX-OS binary name if using full image (e.g. nxos64-cs.10.5.3.F.bin)
+  admin_user: "admin"
+  admin_password: "CHANGE_ME"      # Switch admin password
+  ndfc_user: "ndfc"                # Dedicated NDFC discovery user on each switch
+  ndfc_password: "CHANGE_ME"       # NDFC discovery user password
+  default_gateway: "172.16.1.250"  # Points to NDFC data IP
+  ram_mb: 8192                     # RAM per N9Kv (8 GB for full image, 4 GB for titanium)
+  vcpus: 4
+  nodes:
+    - name: "Spine-1"
+      role: "spine"
+      mgmt_ip: "172.16.1.101"
+    - name: "Spine-2"
+      role: "spine"
+      mgmt_ip: "172.16.1.102"
+    - name: "Leaf-1"
+      role: "leaf"
+      mgmt_ip: "172.16.1.103"
+    - name: "Leaf-2"
+      role: "leaf"
+      mgmt_ip: "172.16.1.104"
+
+# ---------------------------------------------------------------------------
+# Test hosts (Alpine Linux VMs attached to leaf switches)
+# ---------------------------------------------------------------------------
+hosts:
+  - name: "host-red-1"
+    connected_to: "Leaf-1"
+    interface: "Ethernet1/3"
+    ip: "10.10.10.11/24"
+    gateway: "10.10.10.1"
+    vrf: "VRF-Red"
+  - name: "host-blue-1"
+    connected_to: "Leaf-1"
+    interface: "Ethernet1/4"
+    ip: "10.20.20.11/24"
+    gateway: "10.20.20.1"
+    vrf: "VRF-Blue"
+  - name: "host-red-2"
+    connected_to: "Leaf-2"
+    interface: "Ethernet1/3"
+    ip: "10.10.10.12/24"
+    gateway: "10.10.10.1"
+    vrf: "VRF-Red"
+  - name: "host-blue-2"
+    connected_to: "Leaf-2"
+    interface: "Ethernet1/4"
+    ip: "10.20.20.12/24"
+    gateway: "10.20.20.1"
+    vrf: "VRF-Blue"
+
+# ---------------------------------------------------------------------------
+# Service nodes (optional inter-VRF routing via Alpine firewall)
+# ---------------------------------------------------------------------------
+# service_nodes:
+#   - name: "fw-1"
+#     type: "firewall"
+#     image: "alpine"
+#     ram_mb: 512
+#     connected_to: "Leaf-1"
+#     interfaces:
+#       - name: "eth0"
+#         leaf_interface: "Ethernet1/5"
+#         ip: "10.10.10.254/24"
+#         gateway: "10.10.10.1"
+#         vrf: "VRF-Red"
+#       - name: "eth1"
+#         leaf_interface: "Ethernet1/6"
+#         ip: "10.20.20.254/24"
+#         vrf: "VRF-Blue"
+#     forwarding: true
+#     firewall_rules:
+#       - protocol: "icmp"
+#         action: "accept"
+
+# ---------------------------------------------------------------------------
+# Lifecycle orchestrator (runs on the automation VM as a systemd service)
+# ---------------------------------------------------------------------------
+orchestrator:
+  enabled: true
+  log_dir: "/var/log/evpn-orchestrator"
+  status_file: "/var/run/evpn-orchestrator/status.json"
+  resource_thresholds:
+    min_available_memory_gb: 8      # Min free RAM before starting next N9Kv node
+    max_cpu_load_ratio: 0.85
+    node_settle_seconds: 30         # Seconds between node starts
+    resource_check_interval: 10
+  timeouts:
+    proxmox_ssh_timeout: 120
+    nd_boot_timeout: 600            # ND takes 5-10 min to fully boot
+    cml_boot_timeout: 300
+    cml_api_timeout: 300
+    node_boot_timeout: 600
+    resource_wait_timeout: 300
+    vm_shutdown_timeout: 120
+    backup_timeout: 3600
+  backup:
+    storage: "CHANGE_ME"            # Proxmox Backup Server storage ID
+    mode: "snapshot"
+    compress: "zstd"
+    vms:
+      - 100
+      - 101
+      - 102
+  update:
+    schedule: "Sun 03:00"
+    auto_reboot: true
+    backup_before_update: true
+
+# ---------------------------------------------------------------------------
+# Overlay (VRFs + L2 networks)
+# ---------------------------------------------------------------------------
+overlay:
+  vrfs:
+    - name: "VRF-Red"
+      vrf_id: 150001               # L3 VNI
+      vlan_id: 2001
+    - name: "VRF-Blue"
+      vrf_id: 150002
+      vlan_id: 2002
+  networks:
+    - name: "Net-Red"
+      vrf: "VRF-Red"
+      net_id: 130001               # L2 VNI
+      vlan_id: 2301
+      gateway: "10.10.10.1/24"     # Anycast gateway
+      access_port: "Ethernet1/3"
+    - name: "Net-Blue"
+      vrf: "VRF-Blue"
+      net_id: 130002
+      vlan_id: 2302
+      gateway: "10.20.20.1/24"
+      access_port: "Ethernet1/4"

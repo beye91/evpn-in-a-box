@@ -1,0 +1,8 @@
+---
+collections:
+  - name: cisco.nac_dc_vxlan
+    version: "0.6.0"
+  - name: cisco.dcnm
+    version: "3.10.0"
+  - name: ansible.netcommon
+  - name: ansible.utils

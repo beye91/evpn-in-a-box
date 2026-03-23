@@ -1,0 +1,17 @@
+[Unit]
+Description=EVPN Lab Startup Orchestrator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=cbeye
+WorkingDirectory=/home/cbeye/evpn-deployer
+ExecStart=/home/cbeye/evpn-deployer/.venv/bin/python orchestrator.py startup
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=3600
+
+[Install]
+WantedBy=multi-user.target

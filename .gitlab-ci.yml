@@ -1,0 +1,286 @@
+---
+# EVPN Fabric Deployer - GitLab CI/CD Pipeline (Docker-based)
+#
+# Pipeline Stages:
+#   validate    -> Schema validation + read-only diff against NDFC
+#   deploy      -> Push fabric config to NDFC (manual gate)
+#   remove      -> Declarative removal of fabric resources (manual gate)
+#   build-image -> Rebuild the Ansible runner Docker image (manual)
+#
+# The custom ansible-runner image has all dependencies pre-installed:
+#   - ansible-core, cisco.nac_dc_vxlan, cisco.dcnm collections
+#   - pip deps (paramiko, netmiko, pyyaml, requests, virl2-client)
+#   - dcnm bug patch pre-applied
+# This eliminates the setup stage entirely (saves 2-4 min per run).
+#
+# Runner uses Docker executor with host networking, giving containers
+# direct access to NDFC at 172.16.1.250 and switches on 172.16.1.0/24.
+#
+# Required CI/CD Variables (Settings > CI/CD > Variables):
+#   ND_HOST              - NDFC IP (e.g. 172.16.1.250)
+#   ND_USERNAME          - NDFC admin username
+#   ND_PASSWORD          - NDFC admin password (masked)
+#   ND_DOMAIN            - NDFC login domain (e.g. local)
+#   NDFC_SW_USERNAME     - Switch NDFC user
+#   NDFC_SW_PASSWORD     - Switch NDFC password (masked)
+#   ANSIBLE_VAULT_PASSWORD - Vault decryption password (masked)
+
+stages:
+  - validate
+  - deploy
+  - remove
+  - build-image
+
+variables:
+  ANSIBLE_FORCE_COLOR: "true"
+  ANSIBLE_CONFIG: "./ansible.cfg"
+  PYTHONUNBUFFERED: "1"
+  ANSIBLE_HOST_KEY_CHECKING: "False"
+  # Runner image from local Container Registry (auto-resolves on any GitLab instance)
+  RUNNER_IMAGE: "${CI_REGISTRY_IMAGE}/ansible-runner:latest"
+
+# ---------------------------------------------------------------------------
+# Stage: validate
+# Run the cisco.nac_dc_vxlan.validate role in check mode.
+# Validates the host_vars YAML against the NetAsCode schema and performs
+# a read-only diff against live NDFC state.
+# Pipeline fails here before any config is touched on the fabric.
+# ---------------------------------------------------------------------------
+validate:
+  stage: validate
+  image: ${RUNNER_IMAGE}
+  before_script:
+    # Vault password for decrypting group_vars/ndfc/vault.yml
+    - |
+      if [ -n "${ANSIBLE_VAULT_PASSWORD}" ]; then
+        echo "${ANSIBLE_VAULT_PASSWORD}" > .vault_pass
+        chmod 600 .vault_pass
+        export ANSIBLE_VAULT_PASSWORD_FILE=.vault_pass
+      fi
+    # Verify required CI variables
+    - |
+      : "${ND_HOST:?ND_HOST CI variable must be set}"
+      : "${ND_USERNAME:?ND_USERNAME CI variable must be set}"
+      : "${ND_PASSWORD:?ND_PASSWORD CI variable must be set}"
+    - export ND_HOST ND_USERNAME ND_PASSWORD ND_DOMAIN NDFC_SW_USERNAME NDFC_SW_PASSWORD
+  script:
+    - echo "Running NetAsCode schema validation against NDFC at ${ND_HOST}..."
+    - >
+      ansible-playbook
+      -i inventory.yaml
+      vxlan.yaml
+      --tags role_validate
+      -e "nd_host=${ND_HOST}"
+      -e "nd_username=${ND_USERNAME}"
+      -e "nd_password=${ND_PASSWORD}"
+      -v
+  after_script:
+    - rm -f .vault_pass
+    - echo "Validation complete."
+  allow_failure: false
+
+# ---------------------------------------------------------------------------
+# Stage: deploy
+# Push the validated fabric configuration to NDFC.
+# MANUAL gate: requires human to click Run in GitLab UI.
+# Only runs after a successful validate stage.
+#
+# WARNING: This applies configuration changes to live switches.
+#          Review the validate diff output before approving.
+# ---------------------------------------------------------------------------
+deploy:
+  stage: deploy
+  image: ${RUNNER_IMAGE}
+  needs:
+    - job: validate
+  before_script:
+    - |
+      if [ -n "${ANSIBLE_VAULT_PASSWORD}" ]; then
+        echo "${ANSIBLE_VAULT_PASSWORD}" > .vault_pass
+        chmod 600 .vault_pass
+        export ANSIBLE_VAULT_PASSWORD_FILE=.vault_pass
+      fi
+    - |
+      : "${ND_HOST:?ND_HOST CI variable must be set}"
+      : "${ND_USERNAME:?ND_USERNAME CI variable must be set}"
+      : "${ND_PASSWORD:?ND_PASSWORD CI variable must be set}"
+    - export ND_HOST ND_USERNAME ND_PASSWORD ND_DOMAIN NDFC_SW_USERNAME NDFC_SW_PASSWORD
+  script:
+    - echo "Deploying EVPN fabric configuration to NDFC at ${ND_HOST}..."
+    - >
+      ansible-playbook
+      -i inventory.yaml
+      vxlan.yaml
+      --tags role_create,role_deploy
+      -e "nd_host=${ND_HOST}"
+      -e "nd_username=${ND_USERNAME}"
+      -e "nd_password=${ND_PASSWORD}"
+      -v
+    - echo "Deployment complete. Verify fabric state in NDFC UI."
+  after_script:
+    - rm -f .vault_pass
+    - echo "Deploy stage finished at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  when: manual
+  allow_failure: false
+  environment:
+    name: lab-evpn
+    url: "https://${ND_HOST}"
+
+# ---------------------------------------------------------------------------
+# Stage: remove
+# Declarative removal of fabric resources from NDFC.
+# MANUAL gate: requires human to click Run in GitLab UI.
+#
+# NAC remove works declaratively: remove resources from the YAML data model,
+# enable the matching delete_mode flag, then run role_remove. The collection
+# diffs the YAML against NDFC state and removes anything no longer defined.
+#
+# Delete mode flags (passed as extra vars):
+#   network_delete_mode: true  -> remove networks not in YAML
+#   vrf_delete_mode: true      -> remove VRFs not in YAML
+#   interface_delete_mode: true -> remove interface configs not in YAML
+#   inventory_delete_mode: true -> remove switches not in YAML
+#
+# WARNING: This REMOVES configuration from live switches.
+#          Edit host_vars YAML first, then trigger this stage.
+# ---------------------------------------------------------------------------
+remove-networks:
+  stage: remove
+  image: ${RUNNER_IMAGE}
+  before_script:
+    - |
+      if [ -n "${ANSIBLE_VAULT_PASSWORD}" ]; then
+        echo "${ANSIBLE_VAULT_PASSWORD}" > .vault_pass
+        chmod 600 .vault_pass
+        export ANSIBLE_VAULT_PASSWORD_FILE=.vault_pass
+      fi
+    - |
+      : "${ND_HOST:?ND_HOST CI variable must be set}"
+      : "${ND_USERNAME:?ND_USERNAME CI variable must be set}"
+      : "${ND_PASSWORD:?ND_PASSWORD CI variable must be set}"
+    - export ND_HOST ND_USERNAME ND_PASSWORD ND_DOMAIN NDFC_SW_USERNAME NDFC_SW_PASSWORD
+  script:
+    - echo "Removing networks not defined in YAML from NDFC at ${ND_HOST}..."
+    - >
+      ansible-playbook
+      -i inventory.yaml
+      vxlan.yaml
+      --tags role_remove
+      -e "nd_host=${ND_HOST}"
+      -e "nd_username=${ND_USERNAME}"
+      -e "nd_password=${ND_PASSWORD}"
+      -e "network_delete_mode=true"
+      -v
+    - echo "Network removal complete. Verify fabric state in NDFC UI."
+  after_script:
+    - rm -f .vault_pass
+  when: manual
+  allow_failure: false
+  environment:
+    name: lab-evpn
+    url: "https://${ND_HOST}"
+
+remove-vrfs:
+  stage: remove
+  image: ${RUNNER_IMAGE}
+  before_script:
+    - |
+      if [ -n "${ANSIBLE_VAULT_PASSWORD}" ]; then
+        echo "${ANSIBLE_VAULT_PASSWORD}" > .vault_pass
+        chmod 600 .vault_pass
+        export ANSIBLE_VAULT_PASSWORD_FILE=.vault_pass
+      fi
+    - |
+      : "${ND_HOST:?ND_HOST CI variable must be set}"
+      : "${ND_USERNAME:?ND_USERNAME CI variable must be set}"
+      : "${ND_PASSWORD:?ND_PASSWORD CI variable must be set}"
+    - export ND_HOST ND_USERNAME ND_PASSWORD ND_DOMAIN NDFC_SW_USERNAME NDFC_SW_PASSWORD
+  script:
+    - echo "Removing VRFs not defined in YAML from NDFC at ${ND_HOST}..."
+    - >
+      ansible-playbook
+      -i inventory.yaml
+      vxlan.yaml
+      --tags role_remove
+      -e "nd_host=${ND_HOST}"
+      -e "nd_username=${ND_USERNAME}"
+      -e "nd_password=${ND_PASSWORD}"
+      -e "vrf_delete_mode=true"
+      -v
+    - echo "VRF removal complete. Verify fabric state in NDFC UI."
+  after_script:
+    - rm -f .vault_pass
+  when: manual
+  allow_failure: false
+  environment:
+    name: lab-evpn
+    url: "https://${ND_HOST}"
+
+remove-all:
+  stage: remove
+  image: ${RUNNER_IMAGE}
+  before_script:
+    - |
+      if [ -n "${ANSIBLE_VAULT_PASSWORD}" ]; then
+        echo "${ANSIBLE_VAULT_PASSWORD}" > .vault_pass
+        chmod 600 .vault_pass
+        export ANSIBLE_VAULT_PASSWORD_FILE=.vault_pass
+      fi
+    - |
+      : "${ND_HOST:?ND_HOST CI variable must be set}"
+      : "${ND_USERNAME:?ND_USERNAME CI variable must be set}"
+      : "${ND_PASSWORD:?ND_PASSWORD CI variable must be set}"
+    - export ND_HOST ND_USERNAME ND_PASSWORD ND_DOMAIN NDFC_SW_USERNAME NDFC_SW_PASSWORD
+  script:
+    - echo "Removing ALL resources not defined in YAML from NDFC at ${ND_HOST}..."
+    - >
+      ansible-playbook
+      -i inventory.yaml
+      vxlan.yaml
+      --tags role_remove
+      -e "nd_host=${ND_HOST}"
+      -e "nd_username=${ND_USERNAME}"
+      -e "nd_password=${ND_PASSWORD}"
+      -e "network_delete_mode=true"
+      -e "vrf_delete_mode=true"
+      -e "interface_delete_mode=true"
+      -v
+    - echo "Full removal complete. Verify fabric state in NDFC UI."
+  after_script:
+    - rm -f .vault_pass
+  when: manual
+  allow_failure: false
+  environment:
+    name: lab-evpn
+    url: "https://${ND_HOST}"
+
+# ---------------------------------------------------------------------------
+# Stage: build-image
+# Rebuild the custom Ansible runner Docker image.
+# Manual trigger, only needed when dependencies change.
+# Uses Docker-in-Docker (dind) to build inside a container.
+# ---------------------------------------------------------------------------
+build-image:
+  stage: build-image
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  variables:
+    DOCKER_TLS_CERTDIR: ""
+    IMAGE_TAG: "${CI_REGISTRY_IMAGE}/ansible-runner:latest"
+  before_script:
+    - echo "${CI_REGISTRY_PASSWORD}" | docker login ${CI_REGISTRY} --username ${CI_REGISTRY_USER} --password-stdin
+  script:
+    - echo "Building Ansible runner image..."
+    # Prepare build context
+    - mkdir -p /tmp/build/scripts /tmp/build/certs
+    - cp docker/ansible-runner/Dockerfile /tmp/build/
+    - cp requirements.txt requirements.yaml /tmp/build/
+    - cp scripts/patch_dcnm_bug.py /tmp/build/scripts/
+    # Create placeholder CA cert for build (runner trusts via volume mount)
+    - echo "# placeholder" > /tmp/build/certs/ca.crt
+    - docker build --no-cache -t ${IMAGE_TAG} /tmp/build
+    - docker push ${IMAGE_TAG}
+    - docker image prune -f
+  when: manual
+  allow_failure: true

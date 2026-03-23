@@ -1,0 +1,7 @@
+---
+all:
+  children:
+    ndfc:
+      hosts:
+        evpn-lab:
+          ansible_host: "{{ lookup('env', 'ND_HOST') }}"

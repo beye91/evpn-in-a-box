@@ -1,0 +1,11 @@
+virl2-client>=2.9.0
+paramiko>=3.0
+pyyaml>=6.0
+netmiko>=4.0
+requests>=2.28
+nac-yaml==1.0.0
+nac-validate==1.0.0
+jmespath
+macaddress
+netaddr
+packaging
